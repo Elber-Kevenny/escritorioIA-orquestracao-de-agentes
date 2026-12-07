@@ -36,6 +36,16 @@ As ferramentas `web_search` e `open_public_page` usam Tavily para buscar
 resultados e extrair conteúdo de URLs públicas. Configure `TAVILY_API_KEY` no
 `.env`; o uso está sujeito aos limites e créditos da conta Tavily.
 
+Todos os agentes também recebem `save_shared_memory`,
+`search_shared_memory` e `manage_shared_tasks`. As notas e tarefas ficam em
+`.data/agent-memory.json`, persistem após reiniciar o servidor e são
+compartilhadas pelos agentes. Defina `AGENT_MEMORY_FILE` para escolher outro
+caminho. Os agentes são instruídos a consultar esse contexto quando relevante
+e a salvar decisões confirmadas; não use a memória para senhas, chaves ou
+outros dados sensíveis. O adaptador Hermes deste projeto não executa comandos
+arbitrários do sistema; ferramentas adicionais podem ser fornecidas pelo
+módulo `HERMES_GATEWAY_MODULE`.
+
 Para enviar uma tarefa ao agente:
 
 ```sh

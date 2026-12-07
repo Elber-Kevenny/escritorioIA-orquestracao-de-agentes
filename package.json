@@ -7,7 +7,8 @@
     "dev": "vite --open",
     "dev:server": "tsx watch src/server/dev.ts",
     "build": "tsc --noEmit && vite build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test src/server/shared-context.test.ts"
   },
   "dependencies": {
     "@fastify/cors": "^11.4.3",
