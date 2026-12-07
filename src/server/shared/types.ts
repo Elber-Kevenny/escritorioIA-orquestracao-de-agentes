@@ -25,6 +25,8 @@ export interface AgentState {
   id: string;
   name: string;
   role: string;
+  model?: string;
+  avatarIndex: number;
   status: AgentStatus;
   currentRoom: RoomId;
   x: number;

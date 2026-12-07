@@ -1,10 +1,24 @@
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   createAgentServer,
   type AgentServerOptions,
 } from "./index.ts";
-import type { AgentTool, HermesGateway } from "./agent-harness.ts";
+import type {
+  AgentHarness,
+  AgentTool,
+  HermesGateway,
+} from "./agent-harness.ts";
+
+if (existsSync(".env")) {
+  process.loadEnvFile(".env");
+}
+
+const agentPlaybook = readFileSync(
+  new URL("../../agents.md", import.meta.url),
+  "utf8",
+);
 
 function isHermesGateway(value: unknown): value is HermesGateway {
   return (
@@ -32,12 +46,9 @@ function isAgentToolArray(value: unknown): value is AgentTool[] {
   );
 }
 
-const adapterPath = process.env.HERMES_GATEWAY_MODULE;
-if (!adapterPath) {
-  throw new Error(
-    "Defina HERMES_GATEWAY_MODULE apontando para um módulo local que exporte gateway e, opcionalmente, tools.",
-  );
-}
+const adapterPath =
+  process.env.HERMES_GATEWAY_MODULE ??
+  fileURLToPath(new URL("./api.ts", import.meta.url));
 
 const adapter: unknown = await import(pathToFileURL(resolve(adapterPath)).href);
 if (typeof adapter !== "object" || adapter === null || !("gateway" in adapter)) {
@@ -53,19 +64,86 @@ const tools = "tools" in adapter ? adapter.tools : undefined;
 if (tools !== undefined && !isAgentToolArray(tools)) {
   throw new Error("A exportação tools precisa ser um array de AgentTool válido.");
 }
+if (tools?.some((tool) => tool.name === "delegate_task")) {
+  throw new Error('O nome de ferramenta "delegate_task" é reservado.');
+}
 
 const port = Number(process.env.PORT ?? 3001);
 if (!Number.isInteger(port) || port < 0 || port > 65535) {
   throw new Error("PORT precisa ser um inteiro entre 0 e 65535.");
 }
 
+let harness: AgentHarness | undefined;
+const delegationTool: AgentTool = {
+  name: "delegate_task",
+  description:
+    "Delegue uma tarefa a outro agente e receba a resposta. Use para dividir trabalho ou pedir uma análise especializada. Não delegue a si mesmo nem a um agente que já esteja ocupado.",
+  parameters: {
+    type: "object",
+    properties: {
+      agentId: {
+        type: "string",
+        description: "ID do agente que receberá a tarefa.",
+      },
+      task: {
+        type: "string",
+        description: "Instruções claras e contexto necessário para a tarefa.",
+      },
+    },
+    required: ["agentId", "task"],
+    additionalProperties: false,
+  },
+  async execute(args, { agent }) {
+    if (typeof args.agentId !== "string" || typeof args.task !== "string") {
+      throw new Error("Informe agentId e task para delegar a tarefa.");
+    }
+    if (args.agentId === agent.id) {
+      throw new Error("Um agente não pode delegar uma tarefa a si mesmo.");
+    }
+    if (!harness) {
+      throw new Error("O harness ainda não está disponível para delegação.");
+    }
+
+    const target = harness.getAgent(args.agentId);
+    if (!target) {
+      throw new Error(`Agente não encontrado: "${args.agentId}".`);
+    }
+
+    const result = await harness.run(
+      target.id,
+      `Tarefa enviada por ${agent.name} (${agent.id}):\n\n${args.task}`,
+    );
+    return { agentId: target.id, agentName: target.name, reply: result.reply };
+  },
+};
+
 const options: AgentServerOptions = {
   gateway,
-  ...(tools ? { tools } : {}),
+  tools: [...(tools ?? []), delegationTool],
   host: process.env.HOST ?? "0.0.0.0",
   port,
+  webOrigin: process.env.WEB_ORIGIN,
 };
 const server = await createAgentServer(options);
+harness = server.harness;
+server.harness.createAgent({
+  id: "nvidia-agent",
+  name: "Marcos NV",
+  role: "Orquestrador",
+  model:
+    process.env.NVIDIA_ORCHESTRATOR_MODEL ??
+    process.env.NVIDIA_MODEL ??
+    "nvidia/nemotron-3-ultra-550b-a55b",
+  systemPrompt: `Você é Marcos, o agente orquestrador do Velopdv. Siga o manual abaixo, especialmente as seções Regras comuns e Marcos. O ID do MiniMax é minimax-agent.\n\n${agentPlaybook}`,
+});
+server.harness.createAgent({
+  id: "minimax-agent",
+  name: "MiniMax",
+  role: "Agente especialista",
+  model:
+    process.env.NVIDIA_WORKER_MODEL ?? "minimaxai/minimax-m3.1-flash",
+  systemPrompt: `Você é o MiniMax, subagente especialista do Velopdv. Siga o manual abaixo, especialmente as seções Regras comuns e Subagentes. Se Marcos delegou uma tarefa, devolva o resultado a ele; se o usuário falar diretamente com você, responda normalmente. Não delegue a um agente ocupado.\n\n${agentPlaybook}`,
+});
 const address = await server.start();
 console.info(`Servidor de agentes disponível em ${address}`);
 

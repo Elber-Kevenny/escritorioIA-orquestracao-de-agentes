@@ -34,7 +34,7 @@ interface AgentVisual {
   nameLabel: Phaser.GameObjects.Text;
   activityLabel: Phaser.GameObjects.Text;
   agent: AgentState;
-  palette: string;
+  avatarIndex: number;
   targetX: number;
   targetY: number;
   moving: boolean;
@@ -133,12 +133,6 @@ const STATUS_LABELS: Record<AgentStatus, string> = {
   AGUARDANDO_INPUT: "Aguardando input",
   ERRO: "Com erro",
 };
-const ROLE_PALETTES: Record<string, number> = {
-  support: 0xe39a60,
-  mobile: 0x65a9d2,
-  general: 0x75b887,
-};
-
 export class OfficeScene extends Phaser.Scene {
   private readonly agentObjects = new Map<string, AgentVisual>();
   private readonly assets: OfficeSceneAssets;
@@ -325,17 +319,20 @@ export class OfficeScene extends Phaser.Scene {
     x: number,
     y: number,
   ): AgentVisual {
-    const palette = this.getRolePalette(agent.role);
-    this.ensureProceduralAgentTextures(palette);
+    const avatarIndex = agent.avatarIndex;
+    this.ensureProceduralAgentTextures(avatarIndex);
     const useSpritesheet = this.hasAgentSpritesheet();
     const sprite = this.add.sprite(
       0,
       0,
       useSpritesheet
         ? AGENT_SHEET_KEY
-        : this.proceduralTexture(palette, "idle"),
+        : this.proceduralTexture(avatarIndex, "idle"),
       useSpritesheet ? this.assets.agentSpritesheet?.idleFrame : undefined,
     );
+    if (useSpritesheet) {
+      sprite.setTint(this.avatarShirtColor(avatarIndex));
+    }
     const shadow = this.add.ellipse(0, 17, 24, 7, 0x213329, 0.34);
     const badgeBackground = this.add
       .rectangle(0, -37, 116, 17, 0x1d2b37, 0.96)
@@ -391,7 +388,7 @@ export class OfficeScene extends Phaser.Scene {
       nameLabel,
       activityLabel,
       agent,
-      palette,
+      avatarIndex,
       targetX: x,
       targetY: y,
       moving: false,
@@ -450,7 +447,7 @@ export class OfficeScene extends Phaser.Scene {
           if (frame !== visual.walkFrame) {
             visual.walkFrame = frame;
             visual.sprite.setTexture(
-              this.proceduralTexture(visual.palette, "walk", frame),
+              this.proceduralTexture(visual.avatarIndex, "walk", frame),
             );
           }
         }
@@ -474,7 +471,7 @@ export class OfficeScene extends Phaser.Scene {
       }
       return;
     }
-    const texture = this.proceduralTexture(visual.palette, pose);
+    const texture = this.proceduralTexture(visual.avatarIndex, pose);
     if (visual.sprite.texture.key !== texture)
       visual.sprite.setTexture(texture);
   }
@@ -512,42 +509,51 @@ export class OfficeScene extends Phaser.Scene {
     );
   }
 
-  private ensureProceduralAgentTextures(palette: string): void {
+  private ensureProceduralAgentTextures(avatarIndex: number): void {
     for (const pose of ["idle", "work"] as const) {
-      const key = this.proceduralTexture(palette, pose);
+      const key = this.proceduralTexture(avatarIndex, pose);
       if (!this.textures.exists(key))
-        this.drawProceduralAgentTexture(key, palette, pose, 0);
+        this.drawProceduralAgentTexture(key, avatarIndex, pose, 0);
     }
     for (let frame = 0; frame < 2; frame += 1) {
-      const key = this.proceduralTexture(palette, "walk", frame);
+      const key = this.proceduralTexture(avatarIndex, "walk", frame);
       if (!this.textures.exists(key))
-        this.drawProceduralAgentTexture(key, palette, "walk", frame);
+        this.drawProceduralAgentTexture(key, avatarIndex, "walk", frame);
     }
   }
 
   private drawProceduralAgentTexture(
     key: string,
-    palette: string,
+    avatarIndex: number,
     pose: AgentPose,
     walkFrame: number,
   ): void {
     const graphics = this.make.graphics({ x: 0, y: 0 });
     const outline = 0x293342;
-    const shirt = ROLE_PALETTES[palette];
-    const skin = 0xf0c7a1;
-    const hair =
-      palette === "mobile"
-        ? 0x343b55
-        : palette === "support"
-          ? 0x594334
-          : 0x493c35;
+    const shirt = this.avatarShirtColor(avatarIndex);
+    const skin = [0xf0c7a1, 0xd79c73, 0x8e5e45, 0xe9b58e][
+      avatarIndex % 4
+    ];
+    const hair = [0x343b55, 0x594334, 0x493c35, 0x20232b][
+      avatarIndex % 4
+    ];
 
     graphics.fillStyle(outline, 1);
     graphics.fillRect(8, 3, 16, 14);
     graphics.fillStyle(hair, 1);
-    graphics.fillRect(8, 2, 16, 5);
-    graphics.fillRect(7, 5, 3, 7);
-    graphics.fillRect(22, 5, 3, 5);
+    if (avatarIndex % 3 === 0) {
+      graphics.fillRect(8, 2, 16, 5);
+      graphics.fillRect(7, 5, 3, 7);
+      graphics.fillRect(22, 5, 3, 5);
+    } else if (avatarIndex % 3 === 1) {
+      graphics.fillRect(7, 2, 18, 4);
+      graphics.fillRect(6, 4, 20, 3);
+      graphics.fillRect(8, 6, 3, 5);
+    } else {
+      graphics.fillRect(8, 1, 16, 5);
+      graphics.fillRect(7, 5, 3, 10);
+      graphics.fillRect(22, 5, 3, 10);
+    }
     graphics.fillStyle(skin, 1);
     graphics.fillRect(10, 7, 12, 9);
     graphics.fillRect(12, 15, 8, 4);
@@ -564,7 +570,12 @@ export class OfficeScene extends Phaser.Scene {
     graphics.fillStyle(0xffffff, 0.68);
     graphics.fillRect(11, 19, 3, 8);
     graphics.fillStyle(0xf2d88b, 1);
-    graphics.fillRect(18, 20, 3, 3);
+    if (avatarIndex % 2 === 0) {
+      graphics.fillRect(18, 20, 3, 3);
+    } else {
+      graphics.fillRect(9, 20, 3, 3);
+      graphics.fillRect(19, 20, 3, 6);
+    }
 
     const armOffset = pose === "work" ? 2 : 0;
     graphics.fillStyle(outline, 1);
@@ -603,20 +614,16 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   private proceduralTexture(
-    palette: string,
+    avatarIndex: number,
     pose: AgentPose,
     frame = 0,
   ): string {
-    return `office-agent-${palette}-${pose}${pose === "walk" ? `-${frame}` : ""}`;
+    return `office-agent-${avatarIndex}-${pose}${pose === "walk" ? `-${frame}` : ""}`;
   }
 
-  private getRolePalette(role: string): string {
-    const normalized = role.toLowerCase();
-    if (normalized.includes("mobile") || normalized.includes("app"))
-      return "mobile";
-    if (normalized.includes("suporte") || normalized.includes("support"))
-      return "support";
-    return "general";
+  private avatarShirtColor(avatarIndex: number): number {
+    const hue = (0.58 + avatarIndex * 0.618033988749895) % 1;
+    return Phaser.Display.Color.HSLToColor(hue, 0.68, 0.54).color;
   }
 
   private getActivityLabel(agent: AgentState): string {

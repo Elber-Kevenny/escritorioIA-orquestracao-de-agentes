@@ -1,4 +1,5 @@
 import Fastify, { type FastifyInstance } from "fastify";
+import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import type { AgentEvent } from "./shared/types.ts";
 import { AgentHarness, type AgentHarnessOptions } from "./agent-harness.ts";
@@ -6,6 +7,7 @@ import { AgentHarness, type AgentHarnessOptions } from "./agent-harness.ts";
 export interface AgentServerOptions extends Omit<AgentHarnessOptions, "emit"> {
   host?: string;
   port?: number;
+  webOrigin?: string;
 }
 
 export interface AgentServer {
@@ -19,6 +21,10 @@ export async function createAgentServer(
   options: AgentServerOptions,
 ): Promise<AgentServer> {
   const app = Fastify({ logger: true });
+  const allowedOrigins = new Set([
+    options.webOrigin ?? "http://localhost:5173",
+    "http://127.0.0.1:5173",
+  ]);
   const clients = new Set<{
     send(payload: string): void;
     readyState: number;
@@ -33,6 +39,11 @@ export async function createAgentServer(
     },
   });
 
+  await app.register(cors, {
+    origin: (origin, callback) => {
+      callback(null, !origin || allowedOrigins.has(origin));
+    },
+  });
   await app.register(websocket);
   app.get("/ws", { websocket: true }, (socket) => {
     clients.add(socket);
@@ -46,12 +57,25 @@ export async function createAgentServer(
 
   app.get("/agents", async () => harness.listAgents());
 
+  app.get<{
+    Params: { agentId: string };
+  }>("/agents/:agentId/conversation", async (request, reply) => {
+    try {
+      return harness.getConversation(request.params.agentId);
+    } catch (error) {
+      return reply.code(404).send({
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+
   app.post<{
     Body: {
       id: string;
       name: string;
       role: string;
       systemPrompt: string;
+      model?: string;
       x?: number;
       y?: number;
     };

@@ -13,6 +13,33 @@ export interface AgentMessage {
   toolCallId?: string;
 }
 
+export interface AgentChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface AgentRunResult {
+  agent: AgentState;
+  reply: string;
+}
+
+export interface AgentToolParameters {
+  [key: string]: unknown;
+  type: "object";
+  properties: Record<
+    string,
+    { type: "string"; description: string; [key: string]: unknown }
+  >;
+  required?: string[];
+  additionalProperties?: boolean;
+}
+
+export interface AgentToolDefinition {
+  name: string;
+  description: string;
+  parameters?: AgentToolParameters;
+}
+
 export interface HermesToolCall {
   id: string;
   name: string;
@@ -28,13 +55,11 @@ export interface HermesGateway {
   nextAction(input: {
     agent: AgentState;
     messages: AgentMessage[];
-    tools: Array<{ name: string; description: string }>;
+    tools: AgentToolDefinition[];
   }): Promise<HermesAction>;
 }
 
-export interface AgentTool {
-  name: string;
-  description: string;
+export interface AgentTool extends AgentToolDefinition {
   execute(
     args: Record<string, unknown>,
     context: { agent: AgentState },
@@ -65,9 +90,12 @@ function roomForAgent(status: AgentStatus, role: string): RoomId {
 
 export class AgentHarness {
   private readonly agents = new Map<string, AgentState>();
+  private readonly histories = new Map<string, AgentMessage[]>();
+  private readonly conversations = new Map<string, AgentChatTurn[]>();
   private readonly tools: Map<string, AgentTool>;
   private readonly activeRuns = new Set<string>();
   private readonly maxSteps: number;
+  private nextAvatarIndex = 0;
 
   constructor(private readonly options: AgentHarnessOptions) {
     this.tools = new Map(
@@ -87,11 +115,17 @@ export class AgentHarness {
     return this.agents.get(agentId);
   }
 
+  getConversation(agentId: string): AgentChatTurn[] {
+    this.requireAgent(agentId);
+    return [...(this.conversations.get(agentId) ?? [])];
+  }
+
   createAgent(input: {
     id: string;
     name: string;
     role: string;
     systemPrompt: string;
+    model?: string;
     x?: number;
     y?: number;
   }): AgentState {
@@ -104,6 +138,8 @@ export class AgentHarness {
       id: input.id,
       name: input.name,
       role: input.role,
+      ...(input.model ? { model: input.model } : {}),
+      avatarIndex: this.nextAvatarIndex++,
       status: "IDLE",
       currentRoom: "lounge",
       x: input.x ?? position.x,
@@ -119,14 +155,21 @@ export class AgentHarness {
     return agent;
   }
 
-  async run(agentId: string, input: string): Promise<AgentState> {
+  async run(agentId: string, input: string): Promise<AgentRunResult> {
     this.requireAgent(agentId);
     if (this.activeRuns.has(agentId)) {
       throw new Error(`O agente "${agentId}" já está executando uma tarefa.`);
     }
 
     this.activeRuns.add(agentId);
-    const messages: AgentMessage[] = [{ role: "user", content: input }];
+    const messages: AgentMessage[] = [
+      ...(this.histories.get(agentId) ?? []),
+      { role: "user", content: input },
+    ];
+    const conversation: AgentChatTurn[] = [
+      ...(this.conversations.get(agentId) ?? []),
+      { role: "user", content: input },
+    ];
     this.updateAgent(agentId, { status: "EXECUTANDO", currentTool: null });
     this.addLog(agentId, "info", `Tarefa iniciada: ${input}`);
 
@@ -136,21 +179,27 @@ export class AgentHarness {
         const action = await this.options.gateway.nextAction({
           agent,
           messages,
-          tools: [...this.tools.values()].map(({ name, description }) => ({
-            name,
-            description,
-          })),
+          tools: [...this.tools.values()].map(
+            ({ name, description, parameters }) => ({
+              name,
+              description,
+              ...(parameters ? { parameters } : {}),
+            }),
+          ),
         });
 
         if (action.type === "message" || action.type === "awaiting_input") {
           messages.push({ role: "assistant", content: action.content });
+          conversation.push({ role: "assistant", content: action.content });
           this.addLog(agentId, "info", action.content);
-          this.updateAgent(agentId, {
+          const updated = this.updateAgent(agentId, {
             status:
               action.type === "awaiting_input" ? "AGUARDANDO_INPUT" : "IDLE",
             currentTool: null,
           });
-          return this.requireAgent(agentId);
+          this.histories.set(agentId, messages);
+          this.conversations.set(agentId, conversation);
+          return { agent: updated, reply: action.content };
         }
 
         if (action.toolCalls.length === 0) {
